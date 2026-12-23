@@ -6,14 +6,96 @@ static void Expect(double actual, double expected, string label)
         throw new Exception($"{label}: expected {expected}, got {actual}");
 }
 
+static void ExpectTrue(bool condition, string label)
+{
+    if (!condition)
+        throw new Exception($"Assertion failed: {label}");
+}
+
 Expect(new UsageWindow(300, 0, null).RemainingPercent, 100, "No usage");
 Expect(new UsageWindow(300, 25.5, null).RemainingPercent, 74.5, "Partial usage");
 Expect(new UsageWindow(300, 100, null).RemainingPercent, 0, "At limit");
 Expect(new UsageWindow(300, 140, null).RemainingPercent, 0, "Out-of-range percentage");
 Expect(new UsageWindow(300, -3, null).RemainingPercent, 100, "Negative usage");
 
+Expect(UsageWindow.FromRemainingFraction(300, 0.9398, null).RemainingPercent, 94, "Fraction 0.9398");
+Expect(UsageWindow.FromRemainingFraction(10080, 0.96995, null).RemainingPercent, 97, "Fraction 0.96995");
+Expect(UsageWindow.FromRemainingFraction(300, 1.5, null).RemainingPercent, 100, "Clamped upper fraction");
+Expect(UsageWindow.FromRemainingFraction(300, -0.2, null).RemainingPercent, 0, "Clamped lower fraction");
+
 var snapshot = new UsageSnapshot(new UsageWindow(300, 22, null), null, DateTimeOffset.UtcNow);
 if (snapshot.FiveHour?.WindowDurationMinutes != 300 || snapshot.Weekly is not null)
     throw new Exception("UsageSnapshot values were not retained");
 
-Console.WriteLine("Widget model smoke tests passed (offline; no Codex credentials used).");
+const string sampleAgyJson = """
+{
+  "status": "SUCCESS",
+  "command": {
+    "name": "usage",
+    "data": {
+      "groups": [
+        {
+          "name": "Gemini Models",
+          "buckets": [
+            {
+              "id": "gemini-weekly",
+              "window": "weekly",
+              "remaining_fraction": 0.9699500203132629,
+              "reset_time": "2026-12-30T10:20:19Z"
+            },
+            {
+              "id": "gemini-5h",
+              "window": "5h",
+              "remaining_fraction": 0.9398000240325928,
+              "reset_time": "2026-12-23T18:36:26Z"
+            }
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "buckets": [
+            {
+              "id": "3p-weekly",
+              "window": "weekly",
+              "remaining_fraction": 1
+            },
+            {
+              "id": "3p-5h",
+              "window": "5h",
+              "remaining_fraction": 1
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
+""";
+
+UsageSnapshot agySnapshot = AntigravityUsageService.ParseUsageJson(sampleAgyJson);
+Expect(agySnapshot.FiveHour?.RemainingPercent ?? -1, 94, "AGY Gemini 5h");
+Expect(agySnapshot.Weekly?.RemainingPercent ?? -1, 97, "AGY Gemini Weekly");
+ExpectTrue(agySnapshot.FiveHour?.ResetsAt is not null, "AGY 5h reset parsed");
+ExpectTrue(agySnapshot.Weekly?.ResetsAt is not null, "AGY weekly reset parsed");
+ExpectTrue(agySnapshot.PrimaryGroupName == "Gemini Models", "AGY primary group name");
+ExpectTrue(agySnapshot.ExtraGroups?.Count == 1, "AGY extra group count");
+ExpectTrue(agySnapshot.ExtraGroups?[0].Name == "Claude and GPT models", "AGY extra group name");
+Expect(agySnapshot.ExtraGroups?[0].FiveHour?.RemainingPercent ?? -1, 100, "AGY 3p 5h");
+Expect(agySnapshot.ExtraGroups?[0].Weekly?.RemainingPercent ?? -1, 100, "AGY 3p weekly");
+
+bool threwOnErrorStatus = false;
+try
+{
+    AntigravityUsageService.ParseUsageJson("""{"status":"ERROR","response":"Not signed in"}""");
+}
+catch (InvalidOperationException ex)
+{
+    threwOnErrorStatus = ex.Message.Contains("Not signed in", StringComparison.Ordinal);
+}
+ExpectTrue(threwOnErrorStatus, "AGY error status throws descriptive error");
+
+ExpectTrue(new WidgetSettings().GetActiveProvider() == UsageProvider.Codex, "Default provider is Codex");
+ExpectTrue(new WidgetSettings { ActiveProvider = "Antigravity" }.GetActiveProvider() == UsageProvider.Antigravity, "Antigravity provider parsed");
+ExpectTrue(new WidgetSettings { ActiveProvider = "unknown" }.GetActiveProvider() == UsageProvider.Codex, "Invalid provider falls back to Codex");
+
+Console.WriteLine("Widget model smoke tests passed (offline; no credentials used).");

@@ -1,8 +1,8 @@
-# Codex Usage Widget
+# AI Usage Widget
 
-> **Unofficial community project.** Not affiliated with or endorsed by OpenAI. This software depends on locally installed Codex CLI interfaces that may change between Codex versions.
+> **Unofficial community project.** Not affiliated with or endorsed by OpenAI or Google. This software depends on locally installed Codex CLI (`codex`) and Antigravity CLI (`agy`) interfaces that may change between versions.
 
-A lightweight Windows utility for viewing your real Codex usage limits in a small floating desktop widget.
+A lightweight Windows utility for viewing your real Codex and Google Antigravity (`agy`) usage limits in a small floating desktop widget.
 
 ## Current behavior
 
@@ -10,45 +10,49 @@ The app uses a compact **floating widget** instead of a system-tray icon or task
 
 It shows:
 
-- `5H` — remaining percentage in the 5-hour window
-- `WEEK` — remaining percentage in the weekly window
-- reset countdowns
-- a small status dot for live / refreshing / error state
+- `5h Usage` — remaining percentage in the 5-hour window
+- `Weekly` — remaining percentage in the weekly window
+- hover tooltip with reset countdowns
 
 The widget:
 
+- lets you **tap/click anywhere on the card** to switch between **Codex** and **Antigravity (AGY)**
 - stays on top by default
-- can be dragged anywhere with the left mouse button
-- remembers its position between launches
+- can be dragged anywhere with the left mouse button (without triggering a switch)
+- remembers its position and active provider between launches
 - restores itself to a visible screen if monitor/layout settings change
-- refreshes Codex usage automatically every 2 minutes
+- refreshes Codex and AGY usage automatically every 2 minutes
 - updates reset countdowns every 30 seconds
 - prevents duplicate app instances
+- has a **system tray icon** so you can always find it (left-click to bring it back on-screen; right-click for quick actions)
+- automatically re-asserts topmost z-order and re-clamps onto visible screens after display or session changes
+- relaunching the app brings the existing widget to the front instead of exiting silently
 - has a right-click menu with:
+  - Switch to AGY / Switch to Codex
   - Refresh
   - Always on top
   - Reset position
   - Open log
   - Exit
-- does not create a system-tray icon
 - does not inject into or modify Windows Explorer
 
 ## Requirements
 
 - Windows 10/11
-- Codex CLI installed and signed in
+- Codex CLI (`codex`) and/or Antigravity CLI (`agy`) installed and signed in
 - .NET 8 SDK for development
 
 Check:
 
 ```powershell
 codex --version
+agy usage --json
 dotnet --version
 ```
 
 ## Download for Windows
 
-**Portable build:** Download the **CodexUsageWidget-Windows-x64** artifact from a successful `main` run of [Windows build](https://github.com/Mickofy/codex-usage-widget/actions/workflows/windows-build.yml). Extract **the entire artifact folder**, not only its EXE, and launch `CodexUsageWidget.exe`.
+**Portable build:** Download the **AIUsageWidget-Windows-x64** artifact from a successful `main` run of [Windows build](https://github.com/Mickofy/ai-usage-widget/actions/workflows/windows-build.yml). Extract **the entire artifact folder**, not only its EXE, and launch `CodexUsageWidget.exe`.
 
 - Requires **Windows 10/11 x64**, an installed and authenticated **Codex CLI**, and the **.NET 8 Desktop Runtime**. The CI build is framework-dependent; it does not bundle the .NET runtime.
 - The portable download does not require the .NET SDK or running a PowerShell install script.

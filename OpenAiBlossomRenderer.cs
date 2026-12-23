@@ -6,8 +6,8 @@ using System.Xml.Linq;
 namespace CodexUsageWidget;
 
 /// <summary>
-/// Renders the exact OpenAI Blossom vector shipped in Assets/chatgpt-blossom-white.svg.
-/// The asset is sourced from OpenAI's official openai/openai-cookbook repository.
+/// Renders single-path white vector brand marks shipped under Assets/
+/// (OpenAI Blossom and Google Antigravity mark).
 /// </summary>
 internal sealed class OpenAiBlossomRenderer : IDisposable
 {
@@ -20,17 +20,25 @@ internal sealed class OpenAiBlossomRenderer : IDisposable
         _bounds = path.GetBounds();
     }
 
-    public static OpenAiBlossomRenderer Load()
+    public static OpenAiBlossomRenderer Load() =>
+        LoadAsset("chatgpt-blossom-white.svg", "Official OpenAI Blossom");
+
+    public static OpenAiBlossomRenderer LoadAntigravityMark() =>
+        LoadAsset("antigravity-mark-white.svg", "Official Antigravity mark");
+
+    public static OpenAiBlossomRenderer LoadAsset(
+        string fileName,
+        string assetDescription)
     {
         string assetPath = Path.Combine(
             AppContext.BaseDirectory,
             "Assets",
-            "chatgpt-blossom-white.svg");
+            fileName);
 
         if (!File.Exists(assetPath))
         {
             throw new FileNotFoundException(
-                "Official OpenAI Blossom asset was not found.",
+                $"{assetDescription} asset was not found.",
                 assetPath);
         }
 
@@ -43,7 +51,7 @@ internal sealed class OpenAiBlossomRenderer : IDisposable
         if (string.IsNullOrWhiteSpace(pathData))
         {
             throw new InvalidDataException(
-                "Official OpenAI Blossom SVG does not contain path data.");
+                $"{assetDescription} SVG does not contain path data.");
         }
 
         return new OpenAiBlossomRenderer(SvgPathParser.Parse(pathData));

@@ -7,7 +7,10 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../AppLog.cs" Link="AppLog.cs" />
     <Compile Include="../../UsageModels.cs" Link="UsageModels.cs" />
+    <Compile Include="../../WidgetSettings.cs" Link="WidgetSettings.cs" />
+    <Compile Include="../../AntigravityUsageService.cs" Link="AntigravityUsageService.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>
