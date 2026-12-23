@@ -2,6 +2,8 @@ namespace CodexUsageWidget;
 
 internal static class Program
 {
+    internal const string ShowEventName = "CodexUsageWidget.ShowWidget";
+
     [STAThread]
     private static void Main()
     {
@@ -11,7 +13,10 @@ internal static class Program
             createdNew: out bool createdNew);
 
         if (!createdNew)
+        {
+            TrySignalExistingInstance();
             return;
+        }
 
         ApplicationConfiguration.Initialize();
 
@@ -38,6 +43,19 @@ internal static class Program
                 "Codex Usage Widget",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
+        }
+    }
+
+    private static void TrySignalExistingInstance()
+    {
+        try
+        {
+            using EventWaitHandle showEvent = EventWaitHandle.OpenExisting(ShowEventName);
+            showEvent.Set();
+        }
+        catch
+        {
+            // Ignore if the existing instance has not created the signal yet.
         }
     }
 }

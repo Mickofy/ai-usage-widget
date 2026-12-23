@@ -11,6 +11,7 @@ internal sealed class FloatingWidgetForm : Form
     private const int WidgetWidth = 206;
     private const int WidgetHeight = 76;
     private const int ScreenMargin = 18;
+    private const int DragThresholdPx = 5;
     private const float CornerRadius = 15f;
     private const byte CardBackgroundAlpha = 230;
 
@@ -19,6 +20,7 @@ internal sealed class FloatingWidgetForm : Form
     private static readonly Color ValueColor = Color.FromArgb(246, 246, 247);
 
     private readonly ToolTip _toolTip = new();
+    private readonly ToolStripMenuItem _switchProviderItem;
     private readonly ToolStripMenuItem _alwaysOnTopItem;
     private readonly ContextMenuStrip _menu;
     private readonly Font _labelFont = new(
@@ -32,27 +34,39 @@ internal sealed class FloatingWidgetForm : Form
         FontStyle.Regular,
         GraphicsUnit.Pixel);
 
-    private OpenAiBlossomRenderer? _blossomRenderer;
-    private UsageSnapshot? _snapshot;
-    private string? _errorMessage;
-    private WidgetState _state = WidgetState.Loading;
+    private readonly Dictionary<UsageProvider, ProviderViewState> _providerStates = new()
+    {
+        [UsageProvider.Codex] = new ProviderViewState(),
+        [UsageProvider.Antigravity] = new ProviderViewState()
+    };
+
+    private OpenAiBlossomRenderer? _codexMarkRenderer;
+    private OpenAiBlossomRenderer? _antigravityMarkRenderer;
+    private UsageProvider _activeProvider = UsageProvider.Codex;
     private bool _allowClose;
-    private bool _dragging;
+    private bool _mouseDown;
+    private bool _didDrag;
     private bool _restoringSettings;
     private Point _dragStartCursor;
     private Point _dragStartLocation;
 
     public event EventHandler? RefreshRequested;
+    public event EventHandler<UsageProvider>? ProviderChanged;
+    public event EventHandler<bool>? AlwaysOnTopChanged;
     public event EventHandler? ExitRequested;
     public event EventHandler? OpenLogRequested;
 
+    public UsageProvider ActiveProvider => _activeProvider;
+    public bool IsAlwaysOnTop => TopMost;
+
     public FloatingWidgetForm()
     {
-        Text = "Codex Usage Widget";
+        Text = "Codex / AGY Usage Widget";
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         TopMost = true;
+        Cursor = Cursors.Hand;
         ClientSize = new Size(WidgetWidth, WidgetHeight);
         MinimumSize = new Size(WidgetWidth, WidgetHeight);
         MaximumSize = new Size(WidgetWidth, WidgetHeight);
@@ -60,11 +74,20 @@ internal sealed class FloatingWidgetForm : Form
 
         try
         {
-            _blossomRenderer = OpenAiBlossomRenderer.Load();
+            _codexMarkRenderer = OpenAiBlossomRenderer.Load();
         }
         catch (Exception ex)
         {
             AppLog.Write("Could not load official OpenAI Blossom asset", ex);
+        }
+
+        try
+        {
+            _antigravityMarkRenderer = OpenAiBlossomRenderer.LoadAntigravityMark();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("Could not load official Antigravity mark asset", ex);
         }
 
         _toolTip.InitialDelay = 300;
@@ -74,6 +97,10 @@ internal sealed class FloatingWidgetForm : Form
         _toolTip.SetToolTip(this, "Loading Codex usage…");
 
         _menu = new ContextMenuStrip();
+        _switchProviderItem = new ToolStripMenuItem("Switch to AGY");
+        _switchProviderItem.Click += (_, _) => ToggleProvider();
+        _menu.Items.Add(_switchProviderItem);
+
         _menu.Items.Add(
             "Refresh",
             null,
@@ -108,6 +135,8 @@ internal sealed class FloatingWidgetForm : Form
         Shown += (_, _) =>
         {
             RestorePosition();
+            UpdateProviderMenuText();
+            RefreshHoverText();
             RenderLayeredWindow();
         };
 
@@ -196,9 +225,11 @@ internal sealed class FloatingWidgetForm : Form
             graphics.FillPath(cardBrush, cardPath);
         }
 
-        DrawOfficialBlossom(graphics);
-        DrawMetricRow(graphics, "5h Usage", FormatPercent(_snapshot?.FiveHour), 13f);
-        DrawMetricRow(graphics, "Weekly", FormatPercent(_snapshot?.Weekly), 39f);
+        DrawProviderMark(graphics);
+
+        UsageSnapshot? snapshot = GetActiveViewState().Snapshot;
+        DrawMetricRow(graphics, "5h Usage", FormatPercent(snapshot?.FiveHour), 13f);
+        DrawMetricRow(graphics, "Weekly", FormatPercent(snapshot?.Weekly), 39f);
 
         return bitmap;
     }
@@ -268,11 +299,22 @@ internal sealed class FloatingWidgetForm : Form
             DeleteDC(memoryDc);
             ReleaseDC(IntPtr.Zero, screenDc);
         }
+
+        if (TopMost)
+            ApplyZOrder(topMost: true, activate: false);
     }
 
-    private void DrawOfficialBlossom(Graphics graphics)
+    private void DrawProviderMark(Graphics graphics)
     {
-        _blossomRenderer?.Draw(
+        if (_activeProvider == UsageProvider.Antigravity)
+        {
+            _antigravityMarkRenderer?.Draw(
+                graphics,
+                new RectangleF(17f, 22f, 32f, 32f));
+            return;
+        }
+
+        _codexMarkRenderer?.Draw(
             graphics,
             new RectangleF(16f, 21f, 34f, 34f));
     }
@@ -286,10 +328,9 @@ internal sealed class FloatingWidgetForm : Form
         using var labelBrush = new SolidBrush(LabelColor);
         using var valueBrush = new SolidBrush(ValueColor);
 
-        // Keep the compact layout, but add a small visual gap between the
-        // metric label and the percentage column.
+        // Keep the compact layout, with comfortable breathing room for "100%".
         RectangleF labelRect = new(62f, y, 73f, 24f);
-        RectangleF valueRect = new(142f, y - 1f, 50f, 25f);
+        RectangleF valueRect = new(136f, y - 1f, 56f, 25f);
 
         using var labelFormat = new StringFormat
         {
@@ -322,33 +363,91 @@ internal sealed class FloatingWidgetForm : Form
             valueFormat);
     }
 
-    public void SetLoading()
+    public bool NeedsRefresh(UsageProvider provider)
     {
-        _state = WidgetState.Loading;
-        _errorMessage = null;
-        RenderLayeredWindow();
+        ProviderViewState state = _providerStates[provider];
+        return state.Snapshot is null || state.State == WidgetState.Error;
     }
 
-    public void SetSnapshot(UsageSnapshot snapshot)
+    public void SetLoading(UsageProvider provider)
     {
-        _snapshot = snapshot;
-        _errorMessage = null;
-        _state = WidgetState.Live;
-        RefreshHoverText();
-        RenderLayeredWindow();
+        ProviderViewState state = _providerStates[provider];
+        state.State = WidgetState.Loading;
+        state.ErrorMessage = null;
+
+        if (provider == _activeProvider)
+        {
+            RefreshHoverText();
+            RenderLayeredWindow();
+        }
     }
 
-    public void SetError(string message)
+    public void SetSnapshot(UsageProvider provider, UsageSnapshot snapshot)
     {
-        _errorMessage = message;
-        _state = WidgetState.Error;
-        RefreshHoverText();
-        RenderLayeredWindow();
+        ProviderViewState state = _providerStates[provider];
+        state.Snapshot = snapshot;
+        state.ErrorMessage = null;
+        state.State = WidgetState.Live;
+
+        if (provider == _activeProvider)
+        {
+            RefreshHoverText();
+            RenderLayeredWindow();
+        }
+    }
+
+    public void SetError(UsageProvider provider, string message)
+    {
+        ProviderViewState state = _providerStates[provider];
+        state.ErrorMessage = message;
+        state.State = WidgetState.Error;
+
+        if (provider == _activeProvider)
+        {
+            RefreshHoverText();
+            RenderLayeredWindow();
+        }
     }
 
     public void UpdateCountdowns() => RefreshHoverText();
 
     public void AllowClose() => _allowClose = true;
+
+    public void ToggleProvider()
+    {
+        UsageProvider next = _activeProvider == UsageProvider.Codex
+            ? UsageProvider.Antigravity
+            : UsageProvider.Codex;
+
+        SetActiveProvider(next, save: true, notify: true);
+    }
+
+    private void SetActiveProvider(
+        UsageProvider provider,
+        bool save,
+        bool notify)
+    {
+        if (_activeProvider == provider)
+            return;
+
+        _activeProvider = provider;
+        UpdateProviderMenuText();
+        RefreshHoverText();
+        RenderLayeredWindow();
+
+        if (save && !_restoringSettings)
+            SaveCurrentSettings();
+
+        if (notify)
+            ProviderChanged?.Invoke(this, provider);
+    }
+
+    private void UpdateProviderMenuText()
+    {
+        _switchProviderItem.Text = _activeProvider == UsageProvider.Codex
+            ? "Switch to AGY"
+            : "Switch to Codex";
+    }
 
     public void RestorePosition()
     {
@@ -357,6 +456,7 @@ internal sealed class FloatingWidgetForm : Form
         _restoringSettings = true;
         _alwaysOnTopItem.Checked = settings.AlwaysOnTop;
         TopMost = settings.AlwaysOnTop;
+        _activeProvider = settings.GetActiveProvider();
         _restoringSettings = false;
 
         if (settings.X is int x && settings.Y is int y)
@@ -388,11 +488,130 @@ internal sealed class FloatingWidgetForm : Form
             SaveCurrentSettings();
     }
 
-    private void SetAlwaysOnTop(bool enabled)
+    public void SetAlwaysOnTop(bool enabled)
     {
+        if (_alwaysOnTopItem.Checked != enabled)
+        {
+            _alwaysOnTopItem.Checked = enabled;
+            return;
+        }
+
         TopMost = enabled;
+        ApplyZOrder(topMost: enabled, activate: false);
+
         if (!_restoringSettings)
+        {
             SaveCurrentSettings();
+            AlwaysOnTopChanged?.Invoke(this, enabled);
+        }
+    }
+
+    public void EnsureOnTop()
+    {
+        if (!TopMost || !IsHandleCreated || IsDisposed || _draggingOrDown())
+            return;
+
+        if (WindowState == FormWindowState.Minimized)
+            WindowState = FormWindowState.Normal;
+
+        if (!Visible)
+            Visible = true;
+
+        ApplyZOrder(topMost: true, activate: false);
+    }
+
+    public void EnsureOnScreen()
+    {
+        if (!IsHandleCreated || IsDisposed)
+            return;
+
+        Rectangle widgetRect = new(Location.X, Location.Y, Width, Height);
+        bool intersectsAnyScreen = Screen.AllScreens.Any(
+            screen => screen.WorkingArea.IntersectsWith(widgetRect));
+
+        if (!intersectsAnyScreen)
+            ResetPosition(save: true);
+        else
+            Location = ClampToVisibleArea(Location);
+
+        RenderLayeredWindow();
+    }
+
+    public void RevealWidget()
+    {
+        if (IsDisposed)
+            return;
+
+        if (WindowState == FormWindowState.Minimized)
+            WindowState = FormWindowState.Normal;
+
+        if (!Visible)
+            Show();
+
+        EnsureOnScreen();
+        ApplyZOrder(topMost: TopMost, activate: true);
+    }
+
+    public Icon? CreateTrayIcon()
+    {
+        try
+        {
+            using var bitmap = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.Clear(Color.Transparent);
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                graphics.CompositingQuality = CompositingQuality.HighQuality;
+
+                using (GraphicsPath badgePath = RoundedRect(new RectangleF(1f, 1f, 30f, 30f), 7f))
+                using (var badgeBrush = new SolidBrush(Color.FromArgb(255, 18, 22, 28)))
+                {
+                    graphics.FillPath(badgeBrush, badgePath);
+                }
+
+                if (_codexMarkRenderer is not null)
+                    _codexMarkRenderer.Draw(graphics, new RectangleF(5f, 5f, 22f, 22f));
+                else if (_antigravityMarkRenderer is not null)
+                    _antigravityMarkRenderer.Draw(graphics, new RectangleF(6f, 6f, 20f, 20f));
+            }
+
+            IntPtr hIcon = bitmap.GetHicon();
+            try
+            {
+                using Icon temp = Icon.FromHandle(hIcon);
+                return (Icon)temp.Clone();
+            }
+            finally
+            {
+                DestroyIcon(hIcon);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("Could not create tray icon", ex);
+            return null;
+        }
+    }
+
+    private bool _draggingOrDown() => _mouseDown;
+
+    private void ApplyZOrder(bool topMost, bool activate)
+    {
+        if (!IsHandleCreated || IsDisposed)
+            return;
+
+        const uint SwpNoSize = 0x0001;
+        const uint SwpNoMove = 0x0002;
+        const uint SwpNoActivate = 0x0010;
+        const uint SwpShowWindow = 0x0040;
+
+        IntPtr insertAfter = topMost ? new IntPtr(-1) : new IntPtr(-2);
+        uint flags = SwpNoMove | SwpNoSize | SwpShowWindow;
+        if (!activate)
+            flags |= SwpNoActivate;
+
+        SetWindowPos(Handle, insertAfter, 0, 0, 0, 0, flags);
     }
 
     private void SaveCurrentSettings()
@@ -401,32 +620,46 @@ internal sealed class FloatingWidgetForm : Form
         {
             X = Left,
             Y = Top,
-            AlwaysOnTop = TopMost
+            AlwaysOnTop = TopMost,
+            ActiveProvider = _activeProvider.ToString()
         });
     }
 
+    private ProviderViewState GetActiveViewState() =>
+        _providerStates[_activeProvider];
+
     private void RefreshHoverText()
     {
-        string text;
+        ProviderViewState view = GetActiveViewState();
+        string providerLabel = GetProviderDisplayName(_activeProvider);
+        string switchHint = _activeProvider == UsageProvider.Codex
+            ? "Click to switch to AGY"
+            : "Click to switch to Codex";
 
-        if (_state == WidgetState.Error)
+        var lines = new List<string>();
+
+        if (view.State == WidgetState.Error)
         {
-            text = $"Codex usage unavailable\n{_errorMessage ?? "Unknown error"}";
+            lines.Add($"{providerLabel} usage unavailable");
+            lines.Add(view.ErrorMessage ?? "Unknown error");
         }
-        else if (_snapshot is null)
+        else if (view.Snapshot is null)
         {
-            text = "Loading Codex usage…";
+            lines.Add($"Loading {providerLabel} usage…");
         }
         else
         {
-            text = string.Join(
-                Environment.NewLine,
-                BuildResetLine("5h", _snapshot.FiveHour),
-                BuildResetLine("Weekly", _snapshot.Weekly));
+            lines.Add(providerLabel);
+            lines.Add(BuildResetLine("5h", view.Snapshot.FiveHour));
+            lines.Add(BuildResetLine("Weekly", view.Snapshot.Weekly));
         }
 
-        _toolTip.SetToolTip(this, text);
+        lines.Add(switchHint);
+        _toolTip.SetToolTip(this, string.Join(Environment.NewLine, lines));
     }
+
+    private static string GetProviderDisplayName(UsageProvider provider) =>
+        provider == UsageProvider.Antigravity ? "AGY" : "Codex";
 
     private static string BuildResetLine(
         string label,
@@ -486,33 +719,56 @@ internal sealed class FloatingWidgetForm : Form
         if (e.Button != MouseButtons.Left)
             return;
 
-        _dragging = true;
+        _mouseDown = true;
+        _didDrag = false;
         _dragStartCursor = Cursor.Position;
         _dragStartLocation = Location;
-        Cursor = Cursors.SizeAll;
     }
 
     private void DragMouseMove(object? sender, MouseEventArgs e)
     {
-        if (!_dragging)
+        if (!_mouseDown)
             return;
 
         Point cursor = Cursor.Position;
-        Location = new Point(
-            _dragStartLocation.X + cursor.X - _dragStartCursor.X,
-            _dragStartLocation.Y + cursor.Y - _dragStartCursor.Y);
+        int dx = cursor.X - _dragStartCursor.X;
+        int dy = cursor.Y - _dragStartCursor.Y;
+
+        if (!_didDrag &&
+            (Math.Abs(dx) >= DragThresholdPx || Math.Abs(dy) >= DragThresholdPx))
+        {
+            _didDrag = true;
+            Cursor = Cursors.SizeAll;
+        }
+
+        if (_didDrag)
+        {
+            Location = new Point(
+                _dragStartLocation.X + dx,
+                _dragStartLocation.Y + dy);
+        }
     }
 
     private void DragMouseUp(object? sender, MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left || !_dragging)
+        if (e.Button != MouseButtons.Left || !_mouseDown)
             return;
 
-        _dragging = false;
-        Cursor = Cursors.Default;
-        Location = ClampToVisibleArea(Location);
-        SaveCurrentSettings();
-        RenderLayeredWindow();
+        bool wasDrag = _didDrag;
+        _mouseDown = false;
+        _didDrag = false;
+        Cursor = Cursors.Hand;
+
+        if (wasDrag)
+        {
+            Location = ClampToVisibleArea(Location);
+            SaveCurrentSettings();
+            RenderLayeredWindow();
+        }
+        else
+        {
+            ToggleProvider();
+        }
     }
 
     private Point ClampToVisibleArea(Point location)
@@ -537,7 +793,8 @@ internal sealed class FloatingWidgetForm : Form
     {
         if (disposing)
         {
-            _blossomRenderer?.Dispose();
+            _codexMarkRenderer?.Dispose();
+            _antigravityMarkRenderer?.Dispose();
             _labelFont.Dispose();
             _valueFont.Dispose();
             _toolTip.Dispose();
@@ -557,20 +814,34 @@ internal sealed class FloatingWidgetForm : Form
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr GetDC(IntPtr hwnd);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
 
     [DllImport("gdi32.dll", SetLastError = true)]
     private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
 
-    [DllImport("gdi32.dll")]
+    [DllImport("gdi32.dll", SetLastError = true)]
     private static extern bool DeleteDC(IntPtr hdc);
 
-    [DllImport("gdi32.dll")]
+    [DllImport("gdi32.dll", SetLastError = true)]
     private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
 
-    [DllImport("gdi32.dll")]
+    [DllImport("gdi32.dll", SetLastError = true)]
     private static extern bool DeleteObject(IntPtr hObject);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int x,
+        int y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -618,6 +889,13 @@ internal sealed class FloatingWidgetForm : Form
         public byte BlendFlags;
         public byte SourceConstantAlpha;
         public byte AlphaFormat;
+    }
+
+    private sealed class ProviderViewState
+    {
+        public WidgetState State { get; set; } = WidgetState.Loading;
+        public UsageSnapshot? Snapshot { get; set; }
+        public string? ErrorMessage { get; set; }
     }
 
     private enum WidgetState

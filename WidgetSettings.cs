@@ -9,6 +9,17 @@ internal sealed class WidgetSettings
     public int? X { get; set; }
     public int? Y { get; set; }
     public bool AlwaysOnTop { get; set; } = true;
+    public string ActiveProvider { get; set; } = nameof(UsageProvider.Codex);
+
+    public UsageProvider GetActiveProvider()
+    {
+        return Enum.TryParse<UsageProvider>(
+            ActiveProvider,
+            ignoreCase: true,
+            out UsageProvider provider)
+            ? provider
+            : UsageProvider.Codex;
+    }
 
     private static string SettingsDirectory =>
         Path.Combine(
