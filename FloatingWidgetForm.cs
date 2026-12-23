@@ -16,6 +16,9 @@ internal sealed class FloatingWidgetForm : Form
     private const byte CardBackgroundAlpha = 230;
 
     private static readonly Color CardBackground = Color.FromArgb(18, 22, 28);
+    private static readonly Color CardHoverBackground = Color.FromArgb(28, 34, 43);
+    private static readonly Color CardHoverBorder = Color.FromArgb(90, 255, 255, 255);
+    private static readonly Color CardPressBorder = Color.FromArgb(140, 255, 255, 255);
     private static readonly Color LabelColor = Color.FromArgb(170, 173, 180);
     private static readonly Color ValueColor = Color.FromArgb(246, 246, 247);
 
@@ -44,6 +47,7 @@ internal sealed class FloatingWidgetForm : Form
     private OpenAiBlossomRenderer? _antigravityMarkRenderer;
     private UsageProvider _activeProvider = UsageProvider.Codex;
     private bool _allowClose;
+    private bool _hovered;
     private bool _mouseDown;
     private bool _didDrag;
     private bool _restoringSettings;
@@ -130,7 +134,17 @@ internal sealed class FloatingWidgetForm : Form
         MouseDown += DragMouseDown;
         MouseMove += DragMouseMove;
         MouseUp += DragMouseUp;
-        MouseEnter += (_, _) => RefreshHoverText();
+        MouseEnter += (_, _) =>
+        {
+            _hovered = true;
+            RefreshHoverText();
+            RenderLayeredWindow();
+        };
+        MouseLeave += (_, _) =>
+        {
+            _hovered = false;
+            RenderLayeredWindow();
+        };
 
         Shown += (_, _) =>
         {
@@ -213,16 +227,27 @@ internal sealed class FloatingWidgetForm : Form
         graphics.CompositingQuality = CompositingQuality.HighQuality;
         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
+        Color baseCardColor = _hovered ? CardHoverBackground : CardBackground;
+
         using (GraphicsPath cardPath = RoundedRect(
                    new RectangleF(0.5f, 0.5f, WidgetWidth - 1f, WidgetHeight - 1f),
                    CornerRadius))
         using (var cardBrush = new SolidBrush(Color.FromArgb(
                    CardBackgroundAlpha,
-                   CardBackground.R,
-                   CardBackground.G,
-                   CardBackground.B)))
+                   baseCardColor.R,
+                   baseCardColor.G,
+                   baseCardColor.B)))
         {
             graphics.FillPath(cardBrush, cardPath);
+
+            if (_hovered)
+            {
+                Color borderColor = (_mouseDown && !_didDrag)
+                    ? CardPressBorder
+                    : CardHoverBorder;
+                using var borderPen = new Pen(borderColor, 1f);
+                graphics.DrawPath(borderPen, cardPath);
+            }
         }
 
         DrawProviderMark(graphics);
@@ -723,6 +748,7 @@ internal sealed class FloatingWidgetForm : Form
         _didDrag = false;
         _dragStartCursor = Cursor.Position;
         _dragStartLocation = Location;
+        RenderLayeredWindow();
     }
 
     private void DragMouseMove(object? sender, MouseEventArgs e)
