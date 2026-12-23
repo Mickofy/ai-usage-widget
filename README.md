@@ -4,6 +4,8 @@
 
 A lightweight Windows utility for viewing your real Codex and Google Antigravity (`agy`) usage limits in a small floating desktop widget.
 
+![AI Usage Widget preview showing Codex and Antigravity (AGY) cards](Assets/widget-preview.png)
+
 ## Current behavior
 
 The app uses a compact **floating widget** instead of a system-tray icon or taskbar overlay.
