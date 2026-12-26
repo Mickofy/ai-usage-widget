@@ -97,5 +97,16 @@ ExpectTrue(threwOnErrorStatus, "AGY error status throws descriptive error");
 ExpectTrue(new WidgetSettings().GetActiveProvider() == UsageProvider.Codex, "Default provider is Codex");
 ExpectTrue(new WidgetSettings { ActiveProvider = "Antigravity" }.GetActiveProvider() == UsageProvider.Antigravity, "Antigravity provider parsed");
 ExpectTrue(new WidgetSettings { ActiveProvider = "unknown" }.GetActiveProvider() == UsageProvider.Codex, "Invalid provider falls back to Codex");
+ExpectTrue(new WidgetSettings().ResetAlertsEnabled, "Reset alerts enabled by default");
+
+var detector = new ResetAlertDetector();
+var now = DateTimeOffset.UtcNow;
+ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 0, null), now)).HasAny, "Initial 100% does not alert");
+ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 20, null), new UsageWindow(10080, 5, null), now)).HasAny, "Dropping below 100% does not alert");
+var fiveHourAlert = detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 5, null), now));
+ExpectTrue(fiveHourAlert.FiveHourReset && !fiveHourAlert.WeeklyReset, "5h refill to 100% alerts only 5h");
+ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 5, null), now)).HasAny, "Staying at 100% does not repeat alert");
+var weeklyAlert = detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 0, null), now));
+ExpectTrue(!weeklyAlert.FiveHourReset && weeklyAlert.WeeklyReset, "Weekly refill to 100% alerts only Weekly");
 
 Console.WriteLine("Widget model smoke tests passed (offline; no credentials used).");

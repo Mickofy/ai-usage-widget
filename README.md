@@ -18,13 +18,15 @@ It shows:
 
 The widget:
 
-- lets you **tap/click anywhere on the card** to switch between **Codex** and **Antigravity (AGY)**
+- lets you **tap/click anywhere on the card** to switch between **Codex** and **Antigravity (AGY)** (and clears any active reset glow)
 - stays on top by default
 - can be dragged anywhere with the left mouse button (without triggering a switch)
-- remembers its position and active provider between launches
+- remembers its position, active provider, and alert preferences between launches
 - restores itself to a visible screen if monitor/layout settings change
 - refreshes Codex and AGY usage automatically every 2 minutes
 - updates reset countdowns every 30 seconds
+- turns the provider icon **red** when `5h Usage` or `Weekly` reaches `0%`
+- triggers **100% reset alerts** (even for the inactive provider) with a chime, a Windows tray notification, and a persistent monochrome glow until you click the widget
 - prevents duplicate app instances
 - has a **system tray icon** so you can always find it (left-click to bring it back on-screen; right-click for quick actions)
 - automatically re-asserts topmost z-order and re-clamps onto visible screens after display or session changes
@@ -33,6 +35,8 @@ The widget:
   - Switch to AGY / Switch to Codex
   - Refresh
   - Always on top
+  - Reset alerts (100%)
+  - Test alert
   - Reset position
   - Open log
   - Exit

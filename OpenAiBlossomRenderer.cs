@@ -57,7 +57,7 @@ internal sealed class OpenAiBlossomRenderer : IDisposable
         return new OpenAiBlossomRenderer(SvgPathParser.Parse(pathData));
     }
 
-    public void Draw(Graphics graphics, RectangleF target)
+    public void Draw(Graphics graphics, RectangleF target, Color? color = null)
     {
         if (_bounds.Width <= 0 || _bounds.Height <= 0)
             return;
@@ -82,7 +82,7 @@ internal sealed class OpenAiBlossomRenderer : IDisposable
         using GraphicsPath path = (GraphicsPath)_path.Clone();
         path.Transform(matrix);
 
-        using var brush = new SolidBrush(Color.White);
+        using var brush = new SolidBrush(color ?? Color.White);
         graphics.FillPath(brush, path);
     }
 

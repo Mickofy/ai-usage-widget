@@ -8,12 +8,14 @@ namespace CodexUsageWidget;
 
 internal sealed class FloatingWidgetForm : Form
 {
-    private const int WidgetWidth = 206;
-    private const int WidgetHeight = 76;
+    private const int WidgetWidth = 162;
+    private const int WidgetHeight = 56;
     private const int ScreenMargin = 18;
     private const int DragThresholdPx = 5;
-    private const float CornerRadius = 15f;
+    private const float CornerRadius = 12f;
     private const byte CardBackgroundAlpha = 230;
+    private const int AlertAnimIntervalMs = 50;
+    private const int AlertPulseCycleTicks = 48; // ~2.4s smooth monochrome breathing cycle
 
     private static readonly Color CardBackground = Color.FromArgb(18, 22, 28);
     private static readonly Color CardHoverBackground = Color.FromArgb(28, 34, 43);
@@ -21,19 +23,28 @@ internal sealed class FloatingWidgetForm : Form
     private static readonly Color CardPressBorder = Color.FromArgb(140, 255, 255, 255);
     private static readonly Color LabelColor = Color.FromArgb(170, 173, 180);
     private static readonly Color ValueColor = Color.FromArgb(246, 246, 247);
+    private static readonly Color AlertGlowColor = Color.FromArgb(246, 248, 252);
+    private static readonly Color AlertLabelColor = Color.FromArgb(222, 226, 232);
+    private static readonly Color AlertValueColor = Color.FromArgb(255, 255, 255);
+    private static readonly Color DepletedIconColor = Color.FromArgb(242, 74, 74);
 
     private readonly ToolTip _toolTip = new();
     private readonly ToolStripMenuItem _switchProviderItem;
     private readonly ToolStripMenuItem _alwaysOnTopItem;
+    private readonly ToolStripMenuItem _resetAlertsItem;
     private readonly ContextMenuStrip _menu;
+    private readonly System.Windows.Forms.Timer _alertAnimTimer = new()
+    {
+        Interval = AlertAnimIntervalMs
+    };
     private readonly Font _labelFont = new(
         "Inter",
-        16f,
+        12f,
         FontStyle.Regular,
         GraphicsUnit.Pixel);
     private readonly Font _valueFont = new(
         "Inter SemiBold",
-        19f,
+        14.5f,
         FontStyle.Regular,
         GraphicsUnit.Pixel);
 
@@ -51,17 +62,25 @@ internal sealed class FloatingWidgetForm : Form
     private bool _mouseDown;
     private bool _didDrag;
     private bool _restoringSettings;
+    private bool _resetAlertsEnabled = true;
+    private int _alertAnimTick;
+    private UsageProvider? _alertProvider;
+    private bool _alertFiveHour;
+    private bool _alertWeekly;
     private Point _dragStartCursor;
     private Point _dragStartLocation;
 
     public event EventHandler? RefreshRequested;
     public event EventHandler<UsageProvider>? ProviderChanged;
     public event EventHandler<bool>? AlwaysOnTopChanged;
+    public event EventHandler<bool>? ResetAlertsChanged;
+    public event EventHandler? TestAlertRequested;
     public event EventHandler? ExitRequested;
     public event EventHandler? OpenLogRequested;
 
     public UsageProvider ActiveProvider => _activeProvider;
     public bool IsAlwaysOnTop => TopMost;
+    public bool AreResetAlertsEnabled => _resetAlertsEnabled;
 
     public FloatingWidgetForm()
     {
@@ -119,7 +138,27 @@ internal sealed class FloatingWidgetForm : Form
             SetAlwaysOnTop(_alwaysOnTopItem.Checked);
         _menu.Items.Add(_alwaysOnTopItem);
 
+        _resetAlertsItem = new ToolStripMenuItem("Reset alerts (100%)")
+        {
+            Checked = true,
+            CheckOnClick = true
+        };
+        _resetAlertsItem.CheckedChanged += (_, _) =>
+            SetResetAlertsEnabled(_resetAlertsItem.Checked);
+        _menu.Items.Add(_resetAlertsItem);
+
+        _menu.Items.Add(
+            "Test alert",
+            null,
+            (_, _) => TestAlertRequested?.Invoke(this, EventArgs.Empty));
+
         _menu.Items.Add("Reset position", null, (_, _) => ResetPosition());
+
+        _alertAnimTimer.Tick += (_, _) =>
+        {
+            _alertAnimTick = (_alertAnimTick + 1) % AlertPulseCycleTicks;
+            RenderLayeredWindow();
+        };
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(
             "Open log",
@@ -228,6 +267,12 @@ internal sealed class FloatingWidgetForm : Form
         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
         Color baseCardColor = _hovered ? CardHoverBackground : CardBackground;
+        float pulse = GetAlertPulseIntensity();
+
+        if (pulse > 0f)
+        {
+            baseCardColor = BlendColor(baseCardColor, AlertGlowColor, pulse * 0.10f);
+        }
 
         using (GraphicsPath cardPath = RoundedRect(
                    new RectangleF(0.5f, 0.5f, WidgetWidth - 1f, WidgetHeight - 1f),
@@ -240,7 +285,24 @@ internal sealed class FloatingWidgetForm : Form
         {
             graphics.FillPath(cardBrush, cardPath);
 
-            if (_hovered)
+            if (pulse > 0f)
+            {
+                using GraphicsPath innerHaloPath = RoundedRect(
+                    new RectangleF(1.75f, 1.75f, WidgetWidth - 3.5f, WidgetHeight - 3.5f),
+                    Math.Max(1f, CornerRadius - 1.25f));
+                int haloAlpha = Math.Clamp((int)Math.Round(18 + pulse * 52), 0, 255);
+                using var haloPen = new Pen(
+                    Color.FromArgb(haloAlpha, AlertGlowColor),
+                    2.5f);
+                graphics.DrawPath(haloPen, innerHaloPath);
+
+                int rimAlpha = Math.Clamp((int)Math.Round(95 + pulse * 145), 0, 255);
+                using var rimPen = new Pen(
+                    Color.FromArgb(rimAlpha, AlertGlowColor),
+                    1.15f);
+                graphics.DrawPath(rimPen, cardPath);
+            }
+            else if (_hovered)
             {
                 Color borderColor = (_mouseDown && !_didDrag)
                     ? CardPressBorder
@@ -250,11 +312,22 @@ internal sealed class FloatingWidgetForm : Form
             }
         }
 
-        DrawProviderMark(graphics);
-
         UsageSnapshot? snapshot = GetActiveViewState().Snapshot;
-        DrawMetricRow(graphics, "5h Usage", FormatPercent(snapshot?.FiveHour), 13f);
-        DrawMetricRow(graphics, "Weekly", FormatPercent(snapshot?.Weekly), 39f);
+        DrawProviderMark(graphics, snapshot);
+
+        bool highlightActiveProvider = pulse > 0f && _alertProvider == _activeProvider;
+        DrawMetricRow(
+            graphics,
+            "5h Usage",
+            FormatPercent(snapshot?.FiveHour),
+            9f,
+            highlightActiveProvider && _alertFiveHour ? pulse : 0f);
+        DrawMetricRow(
+            graphics,
+            "Weekly",
+            FormatPercent(snapshot?.Weekly),
+            29f,
+            highlightActiveProvider && _alertWeekly ? pulse : 0f);
 
         return bitmap;
     }
@@ -329,33 +402,58 @@ internal sealed class FloatingWidgetForm : Form
             ApplyZOrder(topMost: true, activate: false);
     }
 
-    private void DrawProviderMark(Graphics graphics)
+    private void DrawProviderMark(Graphics graphics, UsageSnapshot? snapshot)
     {
+        Color iconColor = IsSnapshotDepleted(snapshot)
+            ? DepletedIconColor
+            : Color.White;
+
         if (_activeProvider == UsageProvider.Antigravity)
         {
             _antigravityMarkRenderer?.Draw(
                 graphics,
-                new RectangleF(17f, 22f, 32f, 32f));
+                new RectangleF(13f, 16f, 24f, 24f),
+                iconColor);
             return;
         }
 
         _codexMarkRenderer?.Draw(
             graphics,
-            new RectangleF(16f, 21f, 34f, 34f));
+            new RectangleF(12f, 15f, 26f, 26f),
+            iconColor);
     }
+
+    private static bool IsSnapshotDepleted(UsageSnapshot? snapshot)
+    {
+        if (snapshot is null)
+            return false;
+
+        return IsWindowDepleted(snapshot.FiveHour) || IsWindowDepleted(snapshot.Weekly);
+    }
+
+    private static bool IsWindowDepleted(UsageWindow? window) =>
+        window is not null && window.RemainingPercent < 0.05d;
 
     private void DrawMetricRow(
         Graphics graphics,
         string label,
         string value,
-        float y)
+        float y,
+        float highlightPulse)
     {
-        using var labelBrush = new SolidBrush(LabelColor);
-        using var valueBrush = new SolidBrush(ValueColor);
+        Color labelColor = highlightPulse > 0f
+            ? BlendColor(LabelColor, AlertLabelColor, highlightPulse * 0.7f)
+            : LabelColor;
+        Color valueColor = highlightPulse > 0f
+            ? BlendColor(ValueColor, AlertValueColor, highlightPulse)
+            : ValueColor;
 
-        // Keep the compact layout, with comfortable breathing room for "100%".
-        RectangleF labelRect = new(62f, y, 73f, 24f);
-        RectangleF valueRect = new(136f, y - 1f, 56f, 25f);
+        using var labelBrush = new SolidBrush(labelColor);
+        using var valueBrush = new SolidBrush(valueColor);
+
+        // Compact layout with comfortable room for "5h Usage" and "100%".
+        RectangleF labelRect = new(45f, y, 62f, 18f);
+        RectangleF valueRect = new(107f, y - 0.5f, 45f, 19f);
 
         using var labelFormat = new StringFormat
         {
@@ -434,6 +532,56 @@ internal sealed class FloatingWidgetForm : Form
         }
     }
 
+    public void TriggerResetEffect(
+        UsageProvider provider,
+        bool fiveHourReset,
+        bool weeklyReset)
+    {
+        if (IsDisposed || (!fiveHourReset && !weeklyReset))
+            return;
+
+        _alertProvider = provider;
+        _alertFiveHour = fiveHourReset;
+        _alertWeekly = weeklyReset;
+        _alertAnimTick = 0;
+
+        _alertAnimTimer.Stop();
+        _alertAnimTimer.Start();
+        RenderLayeredWindow();
+    }
+
+    private float GetAlertPulseIntensity()
+    {
+        if (_alertProvider is null)
+            return 0f;
+
+        double phase = (double)_alertAnimTick / AlertPulseCycleTicks;
+        double wave = 0.5d - 0.5d * Math.Cos(phase * Math.PI * 2d);
+        return (float)(0.22d + 0.78d * wave);
+    }
+
+    public void ClearResetEffect()
+    {
+        if (_alertProvider is null && !_alertAnimTimer.Enabled)
+            return;
+
+        _alertAnimTimer.Stop();
+        _alertAnimTick = 0;
+        _alertProvider = null;
+        _alertFiveHour = false;
+        _alertWeekly = false;
+        RenderLayeredWindow();
+    }
+
+    private static Color BlendColor(Color from, Color to, float amount)
+    {
+        float t = Math.Clamp(amount, 0f, 1f);
+        int r = (int)Math.Round(from.R + (to.R - from.R) * t);
+        int g = (int)Math.Round(from.G + (to.G - from.G) * t);
+        int b = (int)Math.Round(from.B + (to.B - from.B) * t);
+        return Color.FromArgb(r, g, b);
+    }
+
     public void UpdateCountdowns() => RefreshHoverText();
 
     public void AllowClose() => _allowClose = true;
@@ -481,6 +629,8 @@ internal sealed class FloatingWidgetForm : Form
         _restoringSettings = true;
         _alwaysOnTopItem.Checked = settings.AlwaysOnTop;
         TopMost = settings.AlwaysOnTop;
+        _resetAlertsEnabled = settings.ResetAlertsEnabled;
+        _resetAlertsItem.Checked = settings.ResetAlertsEnabled;
         _activeProvider = settings.GetActiveProvider();
         _restoringSettings = false;
 
@@ -528,6 +678,23 @@ internal sealed class FloatingWidgetForm : Form
         {
             SaveCurrentSettings();
             AlwaysOnTopChanged?.Invoke(this, enabled);
+        }
+    }
+
+    public void SetResetAlertsEnabled(bool enabled)
+    {
+        if (_resetAlertsItem.Checked != enabled)
+        {
+            _resetAlertsItem.Checked = enabled;
+            return;
+        }
+
+        _resetAlertsEnabled = enabled;
+
+        if (!_restoringSettings)
+        {
+            SaveCurrentSettings();
+            ResetAlertsChanged?.Invoke(this, enabled);
         }
     }
 
@@ -646,6 +813,7 @@ internal sealed class FloatingWidgetForm : Form
             X = Left,
             Y = Top,
             AlwaysOnTop = TopMost,
+            ResetAlertsEnabled = _resetAlertsEnabled,
             ActiveProvider = _activeProvider.ToString()
         });
     }
@@ -793,6 +961,7 @@ internal sealed class FloatingWidgetForm : Form
         }
         else
         {
+            ClearResetEffect();
             ToggleProvider();
         }
     }
@@ -819,6 +988,8 @@ internal sealed class FloatingWidgetForm : Form
     {
         if (disposing)
         {
+            _alertAnimTimer.Stop();
+            _alertAnimTimer.Dispose();
             _codexMarkRenderer?.Dispose();
             _antigravityMarkRenderer?.Dispose();
             _labelFont.Dispose();

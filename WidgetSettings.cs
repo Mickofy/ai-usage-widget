@@ -9,6 +9,7 @@ internal sealed class WidgetSettings
     public int? X { get; set; }
     public int? Y { get; set; }
     public bool AlwaysOnTop { get; set; } = true;
+    public bool ResetAlertsEnabled { get; set; } = true;
     public string ActiveProvider { get; set; } = nameof(UsageProvider.Codex);
 
     public UsageProvider GetActiveProvider()
