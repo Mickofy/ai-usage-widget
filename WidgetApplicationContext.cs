@@ -11,15 +11,18 @@ internal sealed class WidgetApplicationContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _countdownTimer;
     private readonly System.Windows.Forms.Timer _zOrderTimer;
     private readonly HashSet<UsageProvider> _refreshingProviders = new();
+    private readonly ResetAlertDetector _resetAlertDetector = new();
     private readonly NotifyIcon _trayIcon;
     private readonly ContextMenuStrip _trayMenu;
     private readonly ToolStripMenuItem _traySwitchItem;
     private readonly ToolStripMenuItem _trayAlwaysOnTopItem;
+    private readonly ToolStripMenuItem _trayResetAlertsItem;
     private readonly Icon? _trayIconResource;
     private readonly EventWaitHandle _showEvent;
     private readonly RegisteredWaitHandle _showEventRegistration;
 
     private bool _syncingAlwaysOnTop;
+    private bool _syncingResetAlerts;
     private bool _exiting;
 
     public WidgetApplicationContext()
@@ -33,6 +36,9 @@ internal sealed class WidgetApplicationContext : ApplicationContext
                 await RefreshProviderAsync(provider);
         };
         _widget.AlwaysOnTopChanged += (_, enabled) => SyncTrayAlwaysOnTop(enabled);
+        _widget.ResetAlertsChanged += (_, enabled) => SyncTrayResetAlerts(enabled);
+        _widget.TestAlertRequested += (_, _) =>
+            ShowResetAlert(new ResetAlertEvent(_widget.ActiveProvider, true, true));
         _widget.ExitRequested += (_, _) => ExitApp();
         _widget.OpenLogRequested += (_, _) => OpenLog();
 
@@ -54,6 +60,23 @@ internal sealed class WidgetApplicationContext : ApplicationContext
                 _widget.SetAlwaysOnTop(_trayAlwaysOnTopItem.Checked);
         };
         _trayMenu.Items.Add(_trayAlwaysOnTopItem);
+
+        _trayResetAlertsItem = new ToolStripMenuItem("Reset alerts (100%)")
+        {
+            Checked = _widget.AreResetAlertsEnabled,
+            CheckOnClick = true
+        };
+        _trayResetAlertsItem.CheckedChanged += (_, _) =>
+        {
+            if (!_syncingResetAlerts)
+                _widget.SetResetAlertsEnabled(_trayResetAlertsItem.Checked);
+        };
+        _trayMenu.Items.Add(_trayResetAlertsItem);
+
+        _trayMenu.Items.Add(
+            "Test alert",
+            null,
+            (_, _) => ShowResetAlert(new ResetAlertEvent(_widget.ActiveProvider, true, true)));
 
         _trayMenu.Items.Add("Reset position", null, (_, _) =>
         {
@@ -115,6 +138,7 @@ internal sealed class WidgetApplicationContext : ApplicationContext
 
         _widget.Show();
         SyncTrayAlwaysOnTop(_widget.IsAlwaysOnTop);
+        SyncTrayResetAlerts(_widget.AreResetAlertsEnabled);
         UpdateTrayState();
         _ = RefreshAllAsync();
     }
@@ -170,6 +194,50 @@ internal sealed class WidgetApplicationContext : ApplicationContext
         _syncingAlwaysOnTop = false;
     }
 
+    private void SyncTrayResetAlerts(bool enabled)
+    {
+        _syncingResetAlerts = true;
+        _trayResetAlertsItem.Checked = enabled;
+        _syncingResetAlerts = false;
+    }
+
+    private void ShowResetAlert(ResetAlertEvent alert)
+    {
+        if (_exiting || !alert.HasAny)
+            return;
+
+        string providerName = alert.Provider == UsageProvider.Antigravity
+            ? "AGY"
+            : "Codex";
+
+        string body = (alert.FiveHourReset, alert.WeeklyReset) switch
+        {
+            (true, true) => "5h Usage and Weekly are back at 100%.",
+            (true, false) => "5h Usage is back at 100%.",
+            _ => "Weekly is back at 100%."
+        };
+
+        _widget.TriggerResetEffect(
+            alert.Provider,
+            alert.FiveHourReset,
+            alert.WeeklyReset);
+
+        ResetAlertSound.Play();
+
+        try
+        {
+            _trayIcon.ShowBalloonTip(
+                5000,
+                $"{providerName} quota reset to 100%",
+                body,
+                ToolTipIcon.Info);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("Could not display reset notification balloon", ex);
+        }
+    }
+
     private void UpdateTrayState()
     {
         bool isCodex = _widget.ActiveProvider == UsageProvider.Codex;
@@ -203,7 +271,13 @@ internal sealed class WidgetApplicationContext : ApplicationContext
                 : await _antigravityService.GetUsageAsync();
 
             if (!_exiting)
+            {
                 _widget.SetSnapshot(provider, snapshot);
+
+                ResetAlertEvent alert = _resetAlertDetector.Observe(provider, snapshot);
+                if (alert.HasAny && _widget.AreResetAlertsEnabled)
+                    ShowResetAlert(alert);
+            }
         }
         catch (Exception ex)
         {
