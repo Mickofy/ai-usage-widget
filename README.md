@@ -48,7 +48,10 @@ The widget:
 ## Requirements
 
 - Windows 10/11
-- Codex CLI (`codex`) and/or Antigravity CLI (`agy`) installed and signed in
+- At least one supported CLI installed and signed in:
+  - Codex CLI (`codex`)
+  - Antigravity CLI (`agy`)
+  - Claude Code (`claude`, optional — reads `%USERPROFILE%\.claude\.credentials.json`)
 - .NET 8 SDK for development
 
 Check:
@@ -56,6 +59,7 @@ Check:
 ```powershell
 codex --version
 agy usage --json
+claude --version
 dotnet --version
 ```
 
@@ -92,18 +96,11 @@ Settings are stored under:
 
 ## How it works
 
-The app starts the local Codex App Server and reads rate-limit information through:
+- **Codex:** Starts the local Codex App Server and reads rate-limit information through `account/rateLimits/read` (`300` minutes for the 5-hour window, `10080` minutes for the weekly window).
+- **Antigravity (AGY):** Runs `agy usage --json` and reads the `5h` and `weekly` quota buckets.
+- **Claude:** Reads the local Claude Code OAuth token from `%USERPROFILE%\.claude\.credentials.json` (or `CLAUDE_CONFIG_DIR`) and queries `https://api.anthropic.com/api/oauth/usage` for `five_hour` and `seven_day` utilization.
 
-```text
-account/rateLimits/read
-```
-
-It recognizes:
-
-- `300` minutes as the 5-hour window
-- `10080` minutes as the weekly window
-
-Missing windows are displayed as unavailable rather than estimated.
+Missing windows are displayed as unavailable (`--`) rather than estimated.
 
 ## Publish an EXE
 
