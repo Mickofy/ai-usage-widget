@@ -26,6 +26,9 @@ internal sealed class OpenAiBlossomRenderer : IDisposable
     public static OpenAiBlossomRenderer LoadAntigravityMark() =>
         LoadAsset("antigravity-mark-white.svg", "Official Antigravity mark");
 
+    public static OpenAiBlossomRenderer LoadClaudeMark() =>
+        LoadAsset("claude-mark-white.svg", "Claude mark");
+
     public static OpenAiBlossomRenderer LoadAsset(
         string fileName,
         string assetDescription)

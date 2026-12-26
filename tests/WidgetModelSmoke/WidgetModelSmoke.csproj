@@ -12,6 +12,7 @@
     <Compile Include="../../WidgetSettings.cs" Link="WidgetSettings.cs" />
     <Compile Include="../../ResetAlertDetector.cs" Link="ResetAlertDetector.cs" />
     <Compile Include="../../AntigravityUsageService.cs" Link="AntigravityUsageService.cs" />
+    <Compile Include="../../ClaudeUsageService.cs" Link="ClaudeUsageService.cs" />
     <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>

@@ -2,7 +2,7 @@
 
 > **Unofficial community project.** Not affiliated with or endorsed by OpenAI or Google. This software depends on locally installed Codex CLI (`codex`) and Antigravity CLI (`agy`) interfaces that may change between versions.
 
-A lightweight Windows utility for viewing your real Codex and Google Antigravity (`agy`) usage limits in a small floating desktop widget.
+A lightweight Windows utility for viewing your real Codex, Google Antigravity (`agy`), and Claude Code usage limits in a small floating desktop widget.
 
 ![AI Usage Widget preview showing Codex and Antigravity (AGY) cards](Assets/widget-preview-v4.png)
 
@@ -18,7 +18,8 @@ It shows:
 
 The widget:
 
-- lets you **tap/click anywhere on the card** to switch between **Codex** and **Antigravity (AGY)** (and clears any active reset glow)
+- lets you **tap/click anywhere on the card** to switch between enabled agents (**Codex**, **AGY**, and **Claude**) (and clears any active reset glow)
+- lets you hide/show specific agents from the **Visible agents** submenu (so you only cycle through the agents you use)
 - stays on top by default
 - can be dragged anywhere with the left mouse button (without triggering a switch)
 - remembers its position, active provider, and alert preferences between launches
@@ -32,7 +33,9 @@ The widget:
 - automatically re-asserts topmost z-order and re-clamps onto visible screens after display or session changes
 - relaunching the app brings the existing widget to the front instead of exiting silently
 - has a right-click menu with:
-  - Switch to AGY / Switch to Codex
+  - Switch to AGY / Switch to Codex / Switch to Claude
+  - Visible agents (Codex, AGY, Claude)
+  - Size (Compact 85%, Small 100%, Medium 125%, Large 150%)
   - Refresh
   - Always on top
   - Reset alerts (100%)
@@ -45,7 +48,10 @@ The widget:
 ## Requirements
 
 - Windows 10/11
-- Codex CLI (`codex`) and/or Antigravity CLI (`agy`) installed and signed in
+- At least one supported CLI installed and signed in:
+  - Codex CLI (`codex`)
+  - Antigravity CLI (`agy`)
+  - Claude Code (`claude`, optional — reads `%USERPROFILE%\.claude\.credentials.json`)
 - .NET 8 SDK for development
 
 Check:
@@ -53,6 +59,7 @@ Check:
 ```powershell
 codex --version
 agy usage --json
+claude --version
 dotnet --version
 ```
 
@@ -89,18 +96,11 @@ Settings are stored under:
 
 ## How it works
 
-The app starts the local Codex App Server and reads rate-limit information through:
+- **Codex:** Starts the local Codex App Server and reads rate-limit information through `account/rateLimits/read` (`300` minutes for the 5-hour window, `10080` minutes for the weekly window).
+- **Antigravity (AGY):** Runs `agy usage --json` and reads the `5h` and `weekly` quota buckets.
+- **Claude:** Reads the local Claude Code OAuth token from `%USERPROFILE%\.claude\.credentials.json` (or `CLAUDE_CONFIG_DIR`) and queries `https://api.anthropic.com/api/oauth/usage` for `five_hour` and `seven_day` utilization.
 
-```text
-account/rateLimits/read
-```
-
-It recognizes:
-
-- `300` minutes as the 5-hour window
-- `10080` minutes as the weekly window
-
-Missing windows are displayed as unavailable rather than estimated.
+Missing windows are displayed as unavailable (`--`) rather than estimated.
 
 ## Publish an EXE
 

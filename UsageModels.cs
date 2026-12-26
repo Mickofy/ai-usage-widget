@@ -3,7 +3,8 @@ namespace CodexUsageWidget;
 internal enum UsageProvider
 {
     Codex,
-    Antigravity
+    Antigravity,
+    Claude
 }
 
 internal sealed record UsageWindow(
