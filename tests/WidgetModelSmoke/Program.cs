@@ -109,4 +109,39 @@ ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWin
 var weeklyAlert = detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 0, null), now));
 ExpectTrue(!weeklyAlert.FiveHourReset && weeklyAlert.WeeklyReset, "Weekly refill to 100% alerts only Weekly");
 
+const string sampleClaudeUsageJson = """
+{
+  "five_hour": {
+    "utilization": 37.0,
+    "resets_at": "2026-12-27T08:00:00+00:00"
+  },
+  "seven_day": {
+    "utilization": 26.5,
+    "resets_at": "2026-12-30T14:59:59+00:00"
+  }
+}
+""";
+UsageSnapshot claudeSnapshot = ClaudeUsageService.ParseUsageJson(sampleClaudeUsageJson);
+Expect(claudeSnapshot.FiveHour?.RemainingPercent ?? -1, 63, "Claude 5h remaining");
+Expect(claudeSnapshot.Weekly?.RemainingPercent ?? -1, 73.5, "Claude weekly remaining");
+ExpectTrue(claudeSnapshot.FiveHour?.ResetsAt is not null, "Claude 5h reset parsed");
+ExpectTrue(claudeSnapshot.Weekly?.ResetsAt is not null, "Claude weekly reset parsed");
+
+long futureExpMs = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeMilliseconds();
+string sampleCreds = "{\"claudeAiOauth\":{\"accessToken\":\"sk-ant-oat01-test\",\"expiresAt\":" + futureExpMs + "}}";
+ExpectTrue(ClaudeUsageService.ParseAccessToken(sampleCreds) == "sk-ant-oat01-test", "Claude OAuth token parsed");
+
+var defaultSettings = new WidgetSettings();
+ExpectTrue(defaultSettings.GetEnabledProviders().Count == 3, "All 3 providers enabled by default");
+var filteredSettings = new WidgetSettings
+{
+    ActiveProvider = "Claude",
+    EnabledProviders = new List<string> { "Codex", "Antigravity" }
+};
+ExpectTrue(filteredSettings.GetEnabledProviders().Count == 2, "Filtered enabled providers count");
+ExpectTrue(filteredSettings.GetActiveProvider() == UsageProvider.Codex, "Active provider falls back to first enabled");
+ExpectTrue(new WidgetSettings().GetNormalizedScalePercent() == 100, "Default scale is 100%");
+ExpectTrue(new WidgetSettings { ScalePercent = 125 }.GetNormalizedScalePercent() == 125, "Supported scale 125% preserved");
+ExpectTrue(new WidgetSettings { ScalePercent = 999 }.GetNormalizedScalePercent() == 100, "Unsupported scale falls back to 100%");
+
 Console.WriteLine("Widget model smoke tests passed (offline; no credentials used).");

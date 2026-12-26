@@ -7,6 +7,7 @@ internal sealed class WidgetApplicationContext : ApplicationContext
     private readonly FloatingWidgetForm _widget;
     private readonly CodexUsageService _codexService = new();
     private readonly AntigravityUsageService _antigravityService = new();
+    private readonly ClaudeUsageService _claudeService = new();
     private readonly System.Windows.Forms.Timer _refreshTimer;
     private readonly System.Windows.Forms.Timer _countdownTimer;
     private readonly System.Windows.Forms.Timer _zOrderTimer;
@@ -15,6 +16,8 @@ internal sealed class WidgetApplicationContext : ApplicationContext
     private readonly NotifyIcon _trayIcon;
     private readonly ContextMenuStrip _trayMenu;
     private readonly ToolStripMenuItem _traySwitchItem;
+    private readonly Dictionary<UsageProvider, ToolStripMenuItem> _trayProviderItems = new();
+    private readonly Dictionary<int, ToolStripMenuItem> _traySizeItems = new();
     private readonly ToolStripMenuItem _trayAlwaysOnTopItem;
     private readonly ToolStripMenuItem _trayResetAlertsItem;
     private readonly Icon? _trayIconResource;
@@ -23,6 +26,7 @@ internal sealed class WidgetApplicationContext : ApplicationContext
 
     private bool _syncingAlwaysOnTop;
     private bool _syncingResetAlerts;
+    private bool _syncingEnabledProviders;
     private bool _exiting;
 
     public WidgetApplicationContext()
@@ -35,8 +39,19 @@ internal sealed class WidgetApplicationContext : ApplicationContext
             if (_widget.NeedsRefresh(provider))
                 await RefreshProviderAsync(provider);
         };
+        _widget.EnabledProvidersChanged += async (_, enabled) =>
+        {
+            SyncTrayEnabledProviders(enabled);
+            UpdateTrayState();
+            foreach (UsageProvider provider in enabled)
+            {
+                if (_widget.NeedsRefresh(provider))
+                    await RefreshProviderAsync(provider);
+            }
+        };
         _widget.AlwaysOnTopChanged += (_, enabled) => SyncTrayAlwaysOnTop(enabled);
         _widget.ResetAlertsChanged += (_, enabled) => SyncTrayResetAlerts(enabled);
+        _widget.ScalePercentChanged += (_, scalePercent) => SyncTrayScale(scalePercent);
         _widget.TestAlertRequested += (_, _) =>
             ShowResetAlert(new ResetAlertEvent(_widget.ActiveProvider, true, true));
         _widget.ExitRequested += (_, _) => ExitApp();
@@ -47,6 +62,49 @@ internal sealed class WidgetApplicationContext : ApplicationContext
         _traySwitchItem = new ToolStripMenuItem("Switch to AGY");
         _traySwitchItem.Click += (_, _) => _widget.ToggleProvider();
         _trayMenu.Items.Add(_traySwitchItem);
+
+        var trayVisibleAgentsMenu = new ToolStripMenuItem("Visible agents");
+        foreach (UsageProvider provider in Enum.GetValues<UsageProvider>())
+        {
+            string label = provider switch
+            {
+                UsageProvider.Antigravity => "AGY",
+                UsageProvider.Claude => "Claude",
+                _ => "Codex"
+            };
+            var item = new ToolStripMenuItem(label)
+            {
+                Checked = _widget.IsProviderEnabled(provider),
+                CheckOnClick = true
+            };
+            item.CheckedChanged += (_, _) =>
+            {
+                if (!_syncingEnabledProviders)
+                    _widget.SetProviderEnabled(provider, item.Checked);
+            };
+            _trayProviderItems[provider] = item;
+            trayVisibleAgentsMenu.DropDownItems.Add(item);
+        }
+        _trayMenu.Items.Add(trayVisibleAgentsMenu);
+
+        var traySizeMenu = new ToolStripMenuItem("Size");
+        foreach ((int percent, string label) in new[]
+        {
+            (85, "Compact (85%)"),
+            (100, "Small (100%)"),
+            (125, "Medium (125%)"),
+            (150, "Large (150%)")
+        })
+        {
+            var item = new ToolStripMenuItem(label)
+            {
+                Checked = percent == _widget.ScalePercent
+            };
+            item.Click += (_, _) => _widget.SetScalePercent(percent);
+            _traySizeItems[percent] = item;
+            traySizeMenu.DropDownItems.Add(item);
+        }
+        _trayMenu.Items.Add(traySizeMenu);
         _trayMenu.Items.Add("Refresh", null, async (_, _) => await RefreshAllAsync());
 
         _trayAlwaysOnTopItem = new ToolStripMenuItem("Always on top")
@@ -139,6 +197,8 @@ internal sealed class WidgetApplicationContext : ApplicationContext
         _widget.Show();
         SyncTrayAlwaysOnTop(_widget.IsAlwaysOnTop);
         SyncTrayResetAlerts(_widget.AreResetAlertsEnabled);
+        SyncTrayEnabledProviders(_widget.EnabledProviders);
+        SyncTrayScale(_widget.ScalePercent);
         UpdateTrayState();
         _ = RefreshAllAsync();
     }
@@ -201,14 +261,31 @@ internal sealed class WidgetApplicationContext : ApplicationContext
         _syncingResetAlerts = false;
     }
 
+    private void SyncTrayEnabledProviders(IReadOnlyList<UsageProvider> enabled)
+    {
+        _syncingEnabledProviders = true;
+        foreach (var (provider, item) in _trayProviderItems)
+            item.Checked = enabled.Contains(provider);
+        _syncingEnabledProviders = false;
+    }
+
+    private void SyncTrayScale(int scalePercent)
+    {
+        foreach (var (percent, item) in _traySizeItems)
+            item.Checked = percent == scalePercent;
+    }
+
     private void ShowResetAlert(ResetAlertEvent alert)
     {
         if (_exiting || !alert.HasAny)
             return;
 
-        string providerName = alert.Provider == UsageProvider.Antigravity
-            ? "AGY"
-            : "Codex";
+        string providerName = alert.Provider switch
+        {
+            UsageProvider.Antigravity => "AGY",
+            UsageProvider.Claude => "Claude",
+            _ => "Codex"
+        };
 
         string body = (alert.FiveHourReset, alert.WeeklyReset) switch
         {
@@ -240,11 +317,43 @@ internal sealed class WidgetApplicationContext : ApplicationContext
 
     private void UpdateTrayState()
     {
-        bool isCodex = _widget.ActiveProvider == UsageProvider.Codex;
-        _traySwitchItem.Text = isCodex ? "Switch to AGY" : "Switch to Codex";
-        _trayIcon.Text = isCodex
-            ? "Usage Widget — Codex (click to show)"
-            : "Usage Widget — AGY (click to show)";
+        IReadOnlyList<UsageProvider> enabled = _widget.EnabledProviders;
+        UsageProvider active = _widget.ActiveProvider;
+
+        if (enabled.Count <= 1)
+        {
+            _traySwitchItem.Text = "Switch agent (only 1 visible)";
+            _traySwitchItem.Enabled = false;
+        }
+        else
+        {
+            int index = -1;
+            for (int i = 0; i < enabled.Count; i++)
+            {
+                if (enabled[i] == active)
+                {
+                    index = i;
+                    break;
+                }
+            }
+            UsageProvider next = enabled[index < 0 ? 0 : (index + 1) % enabled.Count];
+            string nextLabel = next switch
+            {
+                UsageProvider.Antigravity => "AGY",
+                UsageProvider.Claude => "Claude",
+                _ => "Codex"
+            };
+            _traySwitchItem.Text = $"Switch to {nextLabel}";
+            _traySwitchItem.Enabled = true;
+        }
+
+        string activeLabel = active switch
+        {
+            UsageProvider.Antigravity => "AGY",
+            UsageProvider.Claude => "Claude",
+            _ => "Codex"
+        };
+        _trayIcon.Text = $"Usage Widget — {activeLabel} (click to show)";
     }
 
     private Task RefreshAllAsync()
@@ -252,9 +361,11 @@ internal sealed class WidgetApplicationContext : ApplicationContext
         if (_exiting)
             return Task.CompletedTask;
 
-        return Task.WhenAll(
-            RefreshProviderAsync(UsageProvider.Codex),
-            RefreshProviderAsync(UsageProvider.Antigravity));
+        var tasks = _widget.EnabledProviders
+            .Select(RefreshProviderAsync)
+            .ToArray();
+
+        return Task.WhenAll(tasks);
     }
 
     private async Task RefreshProviderAsync(UsageProvider provider)
@@ -266,9 +377,13 @@ internal sealed class WidgetApplicationContext : ApplicationContext
 
         try
         {
-            UsageSnapshot snapshot = provider == UsageProvider.Codex
-                ? await _codexService.GetUsageAsync()
-                : await _antigravityService.GetUsageAsync();
+            UsageSnapshot snapshot = provider switch
+            {
+                UsageProvider.Codex => await _codexService.GetUsageAsync(),
+                UsageProvider.Antigravity => await _antigravityService.GetUsageAsync(),
+                UsageProvider.Claude => await _claudeService.GetUsageAsync(),
+                _ => throw new InvalidOperationException($"Unsupported provider: {provider}")
+            };
 
             if (!_exiting)
             {
@@ -344,6 +459,7 @@ internal sealed class WidgetApplicationContext : ApplicationContext
         _trayIconResource?.Dispose();
 
         _codexService.Dispose();
+        _claudeService.Dispose();
 
         _refreshTimer.Dispose();
         _countdownTimer.Dispose();

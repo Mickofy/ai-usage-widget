@@ -8,11 +8,11 @@ namespace CodexUsageWidget;
 
 internal sealed class FloatingWidgetForm : Form
 {
-    private const int WidgetWidth = 162;
-    private const int WidgetHeight = 56;
+    private const int BaseWidgetWidth = 162;
+    private const int BaseWidgetHeight = 56;
     private const int ScreenMargin = 18;
     private const int DragThresholdPx = 5;
-    private const float CornerRadius = 12f;
+    private const float BaseCornerRadius = 12f;
     private const byte CardBackgroundAlpha = 230;
     private const int AlertAnimIntervalMs = 50;
     private const int AlertPulseCycleTicks = 48; // ~2.4s smooth monochrome breathing cycle
@@ -37,25 +37,27 @@ internal sealed class FloatingWidgetForm : Form
     {
         Interval = AlertAnimIntervalMs
     };
-    private readonly Font _labelFont = new(
-        "Inter",
-        12f,
-        FontStyle.Regular,
-        GraphicsUnit.Pixel);
-    private readonly Font _valueFont = new(
-        "Inter SemiBold",
-        14.5f,
-        FontStyle.Regular,
-        GraphicsUnit.Pixel);
+    private Font _labelFont = null!;
+    private Font _valueFont = null!;
 
     private readonly Dictionary<UsageProvider, ProviderViewState> _providerStates = new()
     {
         [UsageProvider.Codex] = new ProviderViewState(),
-        [UsageProvider.Antigravity] = new ProviderViewState()
+        [UsageProvider.Antigravity] = new ProviderViewState(),
+        [UsageProvider.Claude] = new ProviderViewState()
     };
+    private readonly List<UsageProvider> _enabledProviders = new()
+    {
+        UsageProvider.Codex,
+        UsageProvider.Antigravity,
+        UsageProvider.Claude
+    };
+    private readonly Dictionary<UsageProvider, ToolStripMenuItem> _providerMenuItems = new();
+    private readonly Dictionary<int, ToolStripMenuItem> _sizeMenuItems = new();
 
     private OpenAiBlossomRenderer? _codexMarkRenderer;
     private OpenAiBlossomRenderer? _antigravityMarkRenderer;
+    private OpenAiBlossomRenderer? _claudeMarkRenderer;
     private UsageProvider _activeProvider = UsageProvider.Codex;
     private bool _allowClose;
     private bool _hovered;
@@ -63,6 +65,7 @@ internal sealed class FloatingWidgetForm : Form
     private bool _didDrag;
     private bool _restoringSettings;
     private bool _resetAlertsEnabled = true;
+    private int _scalePercent = 100;
     private int _alertAnimTick;
     private UsageProvider? _alertProvider;
     private bool _alertFiveHour;
@@ -72,27 +75,35 @@ internal sealed class FloatingWidgetForm : Form
 
     public event EventHandler? RefreshRequested;
     public event EventHandler<UsageProvider>? ProviderChanged;
+    public event EventHandler<IReadOnlyList<UsageProvider>>? EnabledProvidersChanged;
     public event EventHandler<bool>? AlwaysOnTopChanged;
     public event EventHandler<bool>? ResetAlertsChanged;
+    public event EventHandler<int>? ScalePercentChanged;
     public event EventHandler? TestAlertRequested;
     public event EventHandler? ExitRequested;
     public event EventHandler? OpenLogRequested;
 
     public UsageProvider ActiveProvider => _activeProvider;
+    public IReadOnlyList<UsageProvider> EnabledProviders => _enabledProviders;
     public bool IsAlwaysOnTop => TopMost;
     public bool AreResetAlertsEnabled => _resetAlertsEnabled;
+    public int ScalePercent => _scalePercent;
+
+    private float ScaleFactor => _scalePercent / 100f;
+    private int CurrentWidgetWidth => (int)Math.Round(BaseWidgetWidth * ScaleFactor);
+    private int CurrentWidgetHeight => (int)Math.Round(BaseWidgetHeight * ScaleFactor);
+    private float CurrentCornerRadius => BaseCornerRadius * ScaleFactor;
 
     public FloatingWidgetForm()
     {
-        Text = "Codex / AGY Usage Widget";
+        Text = "Codex / AGY / Claude Usage Widget";
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         TopMost = true;
         Cursor = Cursors.Hand;
-        ClientSize = new Size(WidgetWidth, WidgetHeight);
-        MinimumSize = new Size(WidgetWidth, WidgetHeight);
-        MaximumSize = new Size(WidgetWidth, WidgetHeight);
+        RebuildFonts();
+        ApplyWidgetSize();
         AutoScaleMode = AutoScaleMode.None;
 
         try
@@ -113,6 +124,15 @@ internal sealed class FloatingWidgetForm : Form
             AppLog.Write("Could not load official Antigravity mark asset", ex);
         }
 
+        try
+        {
+            _claudeMarkRenderer = OpenAiBlossomRenderer.LoadClaudeMark();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("Could not load Claude mark asset", ex);
+        }
+
         _toolTip.InitialDelay = 300;
         _toolTip.ReshowDelay = 100;
         _toolTip.AutoPopDelay = 12_000;
@@ -123,6 +143,40 @@ internal sealed class FloatingWidgetForm : Form
         _switchProviderItem = new ToolStripMenuItem("Switch to AGY");
         _switchProviderItem.Click += (_, _) => ToggleProvider();
         _menu.Items.Add(_switchProviderItem);
+
+        var visibleAgentsMenu = new ToolStripMenuItem("Visible agents");
+        foreach (UsageProvider provider in Enum.GetValues<UsageProvider>())
+        {
+            var item = new ToolStripMenuItem(GetProviderDisplayName(provider))
+            {
+                Checked = true,
+                CheckOnClick = true
+            };
+            item.CheckedChanged += (_, _) =>
+                SetProviderEnabled(provider, item.Checked);
+            _providerMenuItems[provider] = item;
+            visibleAgentsMenu.DropDownItems.Add(item);
+        }
+        _menu.Items.Add(visibleAgentsMenu);
+
+        var sizeMenu = new ToolStripMenuItem("Size");
+        foreach ((int percent, string label) in new[]
+        {
+            (85, "Compact (85%)"),
+            (100, "Small (100%)"),
+            (125, "Medium (125%)"),
+            (150, "Large (150%)")
+        })
+        {
+            var item = new ToolStripMenuItem(label)
+            {
+                Checked = percent == _scalePercent
+            };
+            item.Click += (_, _) => SetScalePercent(percent);
+            _sizeMenuItems[percent] = item;
+            sizeMenu.DropDownItems.Add(item);
+        }
+        _menu.Items.Add(sizeMenu);
 
         _menu.Items.Add(
             "Refresh",
@@ -253,9 +307,14 @@ internal sealed class FloatingWidgetForm : Form
 
     private Bitmap BuildWidgetBitmap()
     {
+        int width = CurrentWidgetWidth;
+        int height = CurrentWidgetHeight;
+        float cornerRadius = CurrentCornerRadius;
+        float s = ScaleFactor;
+
         var bitmap = new Bitmap(
-            WidgetWidth,
-            WidgetHeight,
+            width,
+            height,
             PixelFormat.Format32bppPArgb);
 
         using Graphics graphics = Graphics.FromImage(bitmap);
@@ -275,8 +334,8 @@ internal sealed class FloatingWidgetForm : Form
         }
 
         using (GraphicsPath cardPath = RoundedRect(
-                   new RectangleF(0.5f, 0.5f, WidgetWidth - 1f, WidgetHeight - 1f),
-                   CornerRadius))
+                   new RectangleF(0.5f, 0.5f, width - 1f, height - 1f),
+                   cornerRadius))
         using (var cardBrush = new SolidBrush(Color.FromArgb(
                    CardBackgroundAlpha,
                    baseCardColor.R,
@@ -288,12 +347,12 @@ internal sealed class FloatingWidgetForm : Form
             if (pulse > 0f)
             {
                 using GraphicsPath innerHaloPath = RoundedRect(
-                    new RectangleF(1.75f, 1.75f, WidgetWidth - 3.5f, WidgetHeight - 3.5f),
-                    Math.Max(1f, CornerRadius - 1.25f));
+                    new RectangleF(1.75f, 1.75f, width - 3.5f, height - 3.5f),
+                    Math.Max(1f, cornerRadius - 1.25f));
                 int haloAlpha = Math.Clamp((int)Math.Round(18 + pulse * 52), 0, 255);
                 using var haloPen = new Pen(
                     Color.FromArgb(haloAlpha, AlertGlowColor),
-                    2.5f);
+                    2.5f * s);
                 graphics.DrawPath(haloPen, innerHaloPath);
 
                 int rimAlpha = Math.Clamp((int)Math.Round(95 + pulse * 145), 0, 255);
@@ -320,13 +379,13 @@ internal sealed class FloatingWidgetForm : Form
             graphics,
             "5h Usage",
             FormatPercent(snapshot?.FiveHour),
-            9f,
+            9f * s,
             highlightActiveProvider && _alertFiveHour ? pulse : 0f);
         DrawMetricRow(
             graphics,
             "Weekly",
             FormatPercent(snapshot?.Weekly),
-            29f,
+            29f * s,
             highlightActiveProvider && _alertWeekly ? pulse : 0f);
 
         return bitmap;
@@ -360,7 +419,7 @@ internal sealed class FloatingWidgetForm : Form
 
             var destination = new NativePoint(Left, Top);
             var source = new NativePoint(0, 0);
-            var size = new NativeSize(WidgetWidth, WidgetHeight);
+            var size = new NativeSize(bitmap.Width, bitmap.Height);
             var blend = new BlendFunction
             {
                 BlendOp = 0,
@@ -404,6 +463,7 @@ internal sealed class FloatingWidgetForm : Form
 
     private void DrawProviderMark(Graphics graphics, UsageSnapshot? snapshot)
     {
+        float s = ScaleFactor;
         Color iconColor = IsSnapshotDepleted(snapshot)
             ? DepletedIconColor
             : Color.White;
@@ -412,14 +472,23 @@ internal sealed class FloatingWidgetForm : Form
         {
             _antigravityMarkRenderer?.Draw(
                 graphics,
-                new RectangleF(13f, 16f, 24f, 24f),
+                new RectangleF(13f * s, 16f * s, 24f * s, 24f * s),
+                iconColor);
+            return;
+        }
+
+        if (_activeProvider == UsageProvider.Claude)
+        {
+            _claudeMarkRenderer?.Draw(
+                graphics,
+                new RectangleF(13f * s, 16f * s, 24f * s, 24f * s),
                 iconColor);
             return;
         }
 
         _codexMarkRenderer?.Draw(
             graphics,
-            new RectangleF(12f, 15f, 26f, 26f),
+            new RectangleF(12f * s, 15f * s, 26f * s, 26f * s),
             iconColor);
     }
 
@@ -452,8 +521,9 @@ internal sealed class FloatingWidgetForm : Form
         using var valueBrush = new SolidBrush(valueColor);
 
         // Compact layout with comfortable room for "5h Usage" and "100%".
-        RectangleF labelRect = new(45f, y, 62f, 18f);
-        RectangleF valueRect = new(107f, y - 0.5f, 45f, 19f);
+        float s = ScaleFactor;
+        RectangleF labelRect = new(45f * s, y, 62f * s, 18f * s);
+        RectangleF valueRect = new(107f * s, y - (0.5f * s), 45f * s, 19f * s);
 
         using var labelFormat = new StringFormat
         {
@@ -586,13 +656,84 @@ internal sealed class FloatingWidgetForm : Form
 
     public void AllowClose() => _allowClose = true;
 
+    public bool IsProviderEnabled(UsageProvider provider) =>
+        _enabledProviders.Contains(provider);
+
     public void ToggleProvider()
     {
-        UsageProvider next = _activeProvider == UsageProvider.Codex
-            ? UsageProvider.Antigravity
-            : UsageProvider.Codex;
+        UsageProvider? next = GetNextEnabledProvider();
+        if (next is null)
+            return;
 
-        SetActiveProvider(next, save: true, notify: true);
+        SetActiveProvider(next.Value, save: true, notify: true);
+    }
+
+    private UsageProvider? GetNextEnabledProvider()
+    {
+        if (_enabledProviders.Count <= 1)
+            return null;
+
+        int index = _enabledProviders.IndexOf(_activeProvider);
+        int nextIndex = index < 0 ? 0 : (index + 1) % _enabledProviders.Count;
+        return _enabledProviders[nextIndex];
+    }
+
+    public void SetProviderEnabled(UsageProvider provider, bool enabled)
+    {
+        if (_restoringSettings)
+            return;
+
+        if (!enabled && _enabledProviders.Count <= 1 && _enabledProviders.Contains(provider))
+        {
+            // Keep at least one agent visible on the widget.
+            if (_providerMenuItems.TryGetValue(provider, out ToolStripMenuItem? item))
+            {
+                _restoringSettings = true;
+                item.Checked = true;
+                _restoringSettings = false;
+            }
+            return;
+        }
+
+        bool changed = false;
+        if (enabled && !_enabledProviders.Contains(provider))
+        {
+            _enabledProviders.Clear();
+            foreach (UsageProvider p in Enum.GetValues<UsageProvider>())
+            {
+                if (p == provider || (_providerMenuItems.TryGetValue(p, out var mi) && mi.Checked))
+                    _enabledProviders.Add(p);
+            }
+            changed = true;
+        }
+        else if (!enabled && _enabledProviders.Contains(provider))
+        {
+            _enabledProviders.Remove(provider);
+            changed = true;
+        }
+
+        if (_providerMenuItems.TryGetValue(provider, out ToolStripMenuItem? menuItem) &&
+            menuItem.Checked != enabled)
+        {
+            _restoringSettings = true;
+            menuItem.Checked = enabled;
+            _restoringSettings = false;
+        }
+
+        if (!changed)
+            return;
+
+        if (!_enabledProviders.Contains(_activeProvider))
+        {
+            _activeProvider = _enabledProviders[0];
+            ProviderChanged?.Invoke(this, _activeProvider);
+        }
+
+        UpdateProviderMenuText();
+        RefreshHoverText();
+        RenderLayeredWindow();
+        SaveCurrentSettings();
+        EnabledProvidersChanged?.Invoke(this, _enabledProviders.ToArray());
     }
 
     private void SetActiveProvider(
@@ -617,9 +758,17 @@ internal sealed class FloatingWidgetForm : Form
 
     private void UpdateProviderMenuText()
     {
-        _switchProviderItem.Text = _activeProvider == UsageProvider.Codex
-            ? "Switch to AGY"
-            : "Switch to Codex";
+        UsageProvider? next = GetNextEnabledProvider();
+        if (next is null)
+        {
+            _switchProviderItem.Text = "Switch agent (only 1 visible)";
+            _switchProviderItem.Enabled = false;
+        }
+        else
+        {
+            _switchProviderItem.Text = $"Switch to {GetProviderDisplayName(next.Value)}";
+            _switchProviderItem.Enabled = true;
+        }
     }
 
     public void RestorePosition()
@@ -631,6 +780,15 @@ internal sealed class FloatingWidgetForm : Form
         TopMost = settings.AlwaysOnTop;
         _resetAlertsEnabled = settings.ResetAlertsEnabled;
         _resetAlertsItem.Checked = settings.ResetAlertsEnabled;
+        _scalePercent = settings.GetNormalizedScalePercent();
+        foreach (var (percent, item) in _sizeMenuItems)
+            item.Checked = percent == _scalePercent;
+        RebuildFonts();
+        ApplyWidgetSize();
+        _enabledProviders.Clear();
+        _enabledProviders.AddRange(settings.GetEnabledProviders());
+        foreach (var (provider, item) in _providerMenuItems)
+            item.Checked = _enabledProviders.Contains(provider);
         _activeProvider = settings.GetActiveProvider();
         _restoringSettings = false;
 
@@ -696,6 +854,44 @@ internal sealed class FloatingWidgetForm : Form
             SaveCurrentSettings();
             ResetAlertsChanged?.Invoke(this, enabled);
         }
+    }
+
+    public void SetScalePercent(int scalePercent)
+    {
+        int normalized = scalePercent is 85 or 100 or 125 or 150 ? scalePercent : 100;
+        if (_scalePercent == normalized)
+            return;
+
+        _scalePercent = normalized;
+        foreach (var (percent, item) in _sizeMenuItems)
+            item.Checked = percent == normalized;
+
+        RebuildFonts();
+        ApplyWidgetSize();
+        EnsureOnScreen();
+
+        if (!_restoringSettings)
+        {
+            SaveCurrentSettings();
+            ScalePercentChanged?.Invoke(this, normalized);
+        }
+    }
+
+    private void RebuildFonts()
+    {
+        float s = ScaleFactor;
+        _labelFont?.Dispose();
+        _valueFont?.Dispose();
+        _labelFont = new Font("Inter", 12f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+        _valueFont = new Font("Inter SemiBold", 14.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+    }
+
+    private void ApplyWidgetSize()
+    {
+        var size = new Size(CurrentWidgetWidth, CurrentWidgetHeight);
+        MinimumSize = size;
+        MaximumSize = size;
+        ClientSize = size;
     }
 
     public void EnsureOnTop()
@@ -814,7 +1010,9 @@ internal sealed class FloatingWidgetForm : Form
             Y = Top,
             AlwaysOnTop = TopMost,
             ResetAlertsEnabled = _resetAlertsEnabled,
-            ActiveProvider = _activeProvider.ToString()
+            ScalePercent = _scalePercent,
+            ActiveProvider = _activeProvider.ToString(),
+            EnabledProviders = _enabledProviders.Select(p => p.ToString()).ToList()
         });
     }
 
@@ -825,9 +1023,10 @@ internal sealed class FloatingWidgetForm : Form
     {
         ProviderViewState view = GetActiveViewState();
         string providerLabel = GetProviderDisplayName(_activeProvider);
-        string switchHint = _activeProvider == UsageProvider.Codex
-            ? "Click to switch to AGY"
-            : "Click to switch to Codex";
+        UsageProvider? nextProvider = GetNextEnabledProvider();
+        string? switchHint = nextProvider is not null
+            ? $"Click to switch to {GetProviderDisplayName(nextProvider.Value)}"
+            : null;
 
         var lines = new List<string>();
 
@@ -847,12 +1046,18 @@ internal sealed class FloatingWidgetForm : Form
             lines.Add(BuildResetLine("Weekly", view.Snapshot.Weekly));
         }
 
-        lines.Add(switchHint);
+        if (switchHint is not null)
+            lines.Add(switchHint);
+
         _toolTip.SetToolTip(this, string.Join(Environment.NewLine, lines));
     }
 
-    private static string GetProviderDisplayName(UsageProvider provider) =>
-        provider == UsageProvider.Antigravity ? "AGY" : "Codex";
+    private static string GetProviderDisplayName(UsageProvider provider) => provider switch
+    {
+        UsageProvider.Antigravity => "AGY",
+        UsageProvider.Claude => "Claude",
+        _ => "Codex"
+    };
 
     private static string BuildResetLine(
         string label,
@@ -992,6 +1197,7 @@ internal sealed class FloatingWidgetForm : Form
             _alertAnimTimer.Dispose();
             _codexMarkRenderer?.Dispose();
             _antigravityMarkRenderer?.Dispose();
+            _claudeMarkRenderer?.Dispose();
             _labelFont.Dispose();
             _valueFont.Dispose();
             _toolTip.Dispose();
