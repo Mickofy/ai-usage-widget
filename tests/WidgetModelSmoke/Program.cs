@@ -100,13 +100,19 @@ ExpectTrue(new WidgetSettings { ActiveProvider = "unknown" }.GetActiveProvider()
 ExpectTrue(new WidgetSettings().ResetAlertsEnabled, "Reset alerts enabled by default");
 
 var detector = new ResetAlertDetector();
-var now = DateTimeOffset.UtcNow;
-ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 0, null), now)).HasAny, "Initial 100% does not alert");
-ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 20, null), new UsageWindow(10080, 5, null), now)).HasAny, "Dropping below 100% does not alert");
-var fiveHourAlert = detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 5, null), now));
+var t0 = DateTimeOffset.UtcNow;
+ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 0, null), t0), t0).HasAny, "Initial 100% does not alert");
+ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 20, null), new UsageWindow(10080, 5, null), t0), t0).HasAny, "Dropping below 100% does not alert");
+var fiveHourAlert = detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 5, null), t0), t0);
 ExpectTrue(fiveHourAlert.FiveHourReset && !fiveHourAlert.WeeklyReset, "5h refill to 100% alerts only 5h");
-ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 5, null), now)).HasAny, "Staying at 100% does not repeat alert");
-var weeklyAlert = detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 0, null), now));
+ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 5, null), t0), t0).HasAny, "Staying at 100% does not repeat alert");
+ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 2, null), new UsageWindow(10080, 5, null), t0), t0.AddMinutes(5)).HasAny, "Small 98% dip does not re-arm");
+ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 5, null), t0), t0.AddMinutes(7)).HasAny, "Jitter 98%->100% does not repeat alert");
+ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 10, null), new UsageWindow(10080, 5, null), t0), t0.AddMinutes(10)).HasAny, "Drop to 90% arms");
+ExpectTrue(!detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 5, null), t0), t0.AddMinutes(12)).HasAny, "Cooldown suppresses repeat alert within 30m");
+ExpectTrue(detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 10, null), new UsageWindow(10080, 5, null), t0), t0.AddMinutes(35)).HasAny == false, "Re-arm after 35m");
+ExpectTrue(detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 5, null), t0), t0.AddMinutes(37)).FiveHourReset, "Alert fires again after cooldown");
+var weeklyAlert = detector.Observe(UsageProvider.Codex, new UsageSnapshot(new UsageWindow(300, 0, null), new UsageWindow(10080, 0, null), t0), t0.AddMinutes(37));
 ExpectTrue(!weeklyAlert.FiveHourReset && weeklyAlert.WeeklyReset, "Weekly refill to 100% alerts only Weekly");
 
 const string sampleClaudeUsageJson = """
